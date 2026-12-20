@@ -25,8 +25,10 @@ from pathlib import Path
 import toml
 from guarded_aggregate import TIMEOUT_POLICY, harbor_scores, native_score_eligible, require_completed_codex
 
-PACKAGE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PACKAGE / "src"))
+PARITY_DIR = Path(__file__).resolve().parent
+PACKAGE = PARITY_DIR.parent
+_adapter_src = os.environ.get("RR_ADAPTER_SRC")
+sys.path.insert(0, str(Path(_adapter_src) if _adapter_src else PACKAGE / "src"))
 from researchrubrics.adapter import (
     HF_REVISION,
     ResearchRubricsAdapter,
@@ -104,7 +106,7 @@ def codex_config(base_url: str, agent_base_url: str | None = None) -> dict:
     return {
         "model_provider": "parity_gateway", "web_search": "disabled",
         "model_auto_compact_token_limit": AUTO_COMPACT_TOKEN_LIMIT,
-        "developer_instructions": (PACKAGE / "parity/research_policy.md").read_text(),
+        "developer_instructions": (PARITY_DIR / "research_policy.md").read_text(),
         # Codex's generic-model instructions refer to apply_patch, but its
         # fallback tool roster omits the handler unless explicitly enabled.
         # Both arms receive this same config; no benchmark prompt is changed.
@@ -145,7 +147,7 @@ def prepare(args) -> None:
         config_path.write_text(toml.dumps(config))
         # Keep a buildable public source description alongside the image pin.
         for name in ("Dockerfile", "web.py", "research_client.py", "AGENTS.md"):
-            shutil.copy2(PACKAGE / "parity/guarded-agent" / name, task / "environment" / name)
+            shutil.copy2(PARITY_DIR / "guarded-agent" / name, task / "environment" / name)
         if args.ca_bundle:
             # Local verifier build only; never copy this bundle into public artifacts.
             folder = task / "tests"
@@ -329,7 +331,7 @@ def experiment(args) -> None:
         raise ValueError('This runner requires the guarded research configuration')
     env['RR_GUARD_DIRECTORY'] = str(workspace / 'research-guard')
     env['RR_GUARD_URL'] = manifest['research_guard']['gateway_url']
-    env['PYTHONPATH'] = str(PACKAGE / 'parity') + os.pathsep + env.get('PYTHONPATH', '')
+    env['PYTHONPATH'] = str(PARITY_DIR) + os.pathsep + env.get('PYTHONPATH', '')
     directory.mkdir(parents=True)
     (directory / "task-ids.txt").write_text("\n".join(ids) + "\n")
     if args.side == "original":
@@ -339,7 +341,7 @@ def experiment(args) -> None:
         dump(directory / "agent-results.json", results)
         if any(not native_score_eligible(result) for result in results):
             raise RuntimeError("Original arm has infrastructure/execution errors requiring review before grading")
-        command = ["uv", "run", "--script", str(PACKAGE / "parity/upstream_grade.py"),
+        command = ["uv", "run", "--script", str(PARITY_DIR / "upstream_grade.py"),
                    "--upstream-dir", str(args.upstream_dir), "--data-file", str(workspace / "parity-data.jsonl"),
                    "--task-ids", str(directory / "task-ids.txt"), "--reports-dir", str(directory / "reports"),
                    "--output-dir", str(directory / "grading")]
