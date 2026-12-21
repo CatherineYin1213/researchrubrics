@@ -171,3 +171,53 @@ Copy the runner and reproduction notes into the original-side fork when
 preparing publication. Upload experiment evidence separately, then update the
 adapter's parity JSON, metadata and README with actual results and artifact
 links. Preparation or oracle success alone must not be reported as parity.
+
+## Guarded standalone reproduction (Dec 2026 formal run)
+
+Run all commands below from the root of this repository after cloning `scaleapi/researchrubrics` at `2dc80e2d4c38ddd80439517c259d93c6954b193f` and exporting `RR_ADAPTER_SRC`:
+
+```bash
+export RR_ADAPTER_SRC=/path/to/adapters/src/researchrubrics/src
+
+# 1. Build the guarded parity image (installs Codex 0.118.0 and /opt/research-web)
+docker build -t rr-parity-codex:0.118.0 harbor_parity/guarded-agent
+
+# 2. Start the separate research worker container (default bridge network) and host research guard
+docker run -d --name rr-research-worker --network bridge rr-parity-codex:0.118.0 sleep infinity
+python3 harbor_parity/research_guard.py --directory /path/to/experiment/research-guard \
+  --worker rr-research-worker --host 0.0.0.0 --port 8872
+
+# 3. Start the agent Responses relay and judge relay in separate terminals
+uv run --script harbor_parity/response_proxy.py --env-file /path/to/.env \
+  --api-key-env AGENT_API_KEY --upstream-base https://your-agent-gateway.example/v1 \
+  --log-path /path/to/experiment/response-transport.jsonl --host 0.0.0.0 --port 8871 \
+  --max-output-tokens 32768
+uv run --script harbor_parity/judge_proxy.py --env-file /path/to/.env \
+  --api-key-env JUDGE_API_KEY --upstream-url https://your-judge-gateway.example/chat \
+  --log-path /path/to/experiment/judge-transport.jsonl --host 0.0.0.0 --port 8873
+
+# 4. Prepare and run sanity (1 task, ids[:1]) followed by formal rounds 1, 2, 3 (10 tasks each)
+uv run --script harbor_parity/guarded_run.py --workspace /path/to/experiment prepare \
+  --image rr-parity-codex:0.118.0 \
+  --base-url https://your-agent-gateway.example/v1 \
+  --agent-base-url http://host.docker.internal:8871/v1 \
+  --research-guard-url http://host.docker.internal:8872 \
+  --judge-base-url http://host.docker.internal:8873/v1
+
+uv run --script harbor_parity/guarded_run.py --workspace /path/to/experiment run \
+  --side original --round sanity --env-file /path/to/.env \
+  --agent-api-key-env AGENT_API_KEY --judge-api-key-env JUDGE_API_KEY \
+  --upstream-dir /path/to/upstream --harbor /path/to/harbor
+uv run --script harbor_parity/guarded_run.py --workspace /path/to/experiment run \
+  --side harbor --round sanity --env-file /path/to/.env \
+  --agent-api-key-env AGENT_API_KEY --judge-api-key-env JUDGE_API_KEY \
+  --upstream-dir /path/to/upstream --harbor /path/to/harbor
+
+# Repeat with --round 1, 2, 3 for both sides, then aggregate:
+python3 harbor_parity/guarded_aggregate.py --workspace /path/to/experiment --rounds 1 2 3
+```
+
+Notes on the published Dec 13, 2026 run logs:
+
+- **Judge proxy 429 retry timing**: during the published Dec 13 runs, the local judge relay forwarded each request once without proxy-side 429 retry; the 611 HTTP 429 rows in `judge-transport.jsonl` (0.34 to 2.70 s each, untagged) were retried by LiteLLM's OpenAI SDK client inside the evaluator's 3 attempts. Proxy-side 429 backoff (`proxy_429_retries`) in `harbor_parity/judge_proxy.py` was committed afterward in `89531f5` to improve resilience on future runs.
+- **Sanity stage size**: `guarded_run.py` runs 1 task (`ids[:1]`, 22 rubrics per side = 44 rubric judgments) for the `sanity` round, followed by 3 formal rounds of 10 tasks per side (252 rubrics x 6 = 1,512 rubric judgments; 1,556 distinct rubric judgments total across sanity and formal rounds).
