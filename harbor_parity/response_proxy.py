@@ -146,6 +146,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, required=True)
+    parser.add_argument("--api-key-env", default="API_KEY")
     parser.add_argument("--log-path", type=Path, required=True)
     parser.add_argument("--upstream-base", default="https://app.ppapi.ai/v1")
     parser.add_argument("--host", default="127.0.0.1")
@@ -157,13 +158,13 @@ def main():
     key = None
     for line in args.env_file.read_text().splitlines():
         name, separator, value = line.strip().removeprefix("export ").partition("=")
-        if separator and name.strip() == "API_KEY":
+        if separator and name.strip() == args.api_key_env:
             parts = shlex.split(value, comments=True)
             if len(parts) != 1:
-                raise ValueError("API_KEY must be a single dotenv value")
+                raise ValueError(f"{args.api_key_env} must be a single dotenv value")
             key = parts[0]
     if not key:
-        raise ValueError("API_KEY is missing")
+        raise ValueError(f"{args.api_key_env} is missing")
     args.log_path.parent.mkdir(parents=True, exist_ok=True)
     with ProxyServer((args.host, args.port), upstream_base=args.upstream_base,
                      api_key=key, max_output_tokens=args.max_output_tokens, log_path=args.log_path) as server:
